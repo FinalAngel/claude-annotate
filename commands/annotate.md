@@ -25,7 +25,7 @@ the same shape: pages, numbered notes with the user's text and the element under
 the pin (selector, text, React components, source file when known), marks
 (strokes, arrows, lines, boxes, circles) with what they point at, and PNG paths.
 
-1. `Read` every PNG path listed. Crops first, the full-page overview for context.
+1. `Read` every PNG path listed. Crops first, the overview for context.
 2. Say one short line: what you're going to change.
 3. For each note in order: `annotate_progress(note, "working")`, make the change
    in the code, then `annotate_progress(note, "done", <one short line>)`. If a

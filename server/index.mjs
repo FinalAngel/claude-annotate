@@ -167,10 +167,10 @@ async function backgroundPage(ctx) {
   return ctx.newPage();
 }
 
-async function pageFor(url) {
+async function pageFor(url, fresh = false) {
   const ctx = await ensureBrowser();
   const live = ctx.pages().filter((p) => !p.isClosed());
-  const found = live.find((p) => sameUrl(p.url(), url));
+  const found = !fresh && live.find((p) => sameUrl(p.url(), url));
   if (found) return { page: found, temp: false };
   const page = await backgroundPage(ctx);
   await page.addInitScript("window.__CLAUDE_ANNOTATE_RENDER_ONLY__ = true;");
@@ -178,6 +178,25 @@ async function pageFor(url) {
   await page.waitForFunction(() => window.__claudeAnnotate && window.__claudeAnnotate.ready, null, { timeout: 8000 }).catch(() => {});
   await page.waitForTimeout(250);
   return { page, temp: true };
+}
+
+// A document-space rectangle at the size the tab already has. A full-page capture lays the page
+// out again at the whole document's height, which the user sees as the tab resizing; instead
+// scroll the rectangle into view, clip it to the viewport (centred when larger), scroll back.
+async function shootRect(page, clip, file) {
+  const vp = await page.evaluate(() => ({ x: scrollX, y: scrollY, w: innerWidth, h: innerHeight }));
+  const w = Math.min(clip.width, vp.w), h = Math.min(clip.height, vp.h);
+  const x = Math.round(clip.x + (clip.width - w) / 2), y = Math.round(clip.y + (clip.height - h) / 2);
+  const inView = x >= vp.x && y >= vp.y && x + w <= vp.x + vp.w && y + h <= vp.y + vp.h;
+  const to = ([l, t]) => { scrollTo({ left: l, top: t, behavior: "instant" }); return [scrollX, scrollY]; };
+  const [sx, sy] = inView ? [vp.x, vp.y] : await page.evaluate(to, [x, y]);
+  if (!inView) await page.waitForTimeout(60); // let sticky headers and lazy images settle
+  try {
+    const cx = clampN(x - sx, 0, vp.w - w), cy = clampN(y - sy, 0, vp.h - h); // the scroll stops at the document's edge
+    return await shoot(page, { path: file, scale: "css", clip: { x: cx, y: cy, width: w, height: h } });
+  } finally {
+    if (!inView) await page.evaluate(to, [vp.x, vp.y]).catch(() => {});
+  }
 }
 
 // Screenshot a page that may be a background tab. If Chrome refuses to paint it, bring it
@@ -283,7 +302,7 @@ function renderContent(batch, sections) {
   sections.forEach((sec, i) => {
     out += `\n## Page ${i + 1} of ${sections.length} — ${sec.url}\n`;
     out += `viewport ${sec.viewport.width}×${sec.viewport.height} · document ${sec.doc.w}×${sec.doc.h}\n`;
-    out += `overview (full page, tall): ${sec.fullPath}\n`;
+    out += `overview (${sec.fullPage ? "full page, tall" : "the visible window"}): ${sec.fullPath}\n`;
     const sortedNotes = [...sec.pageState.notes].sort((a, b) => a.n - b.n);
     for (const note of sortedNotes) {
       const cluster = sec.shots.find((c) => c.notes.includes(note));
@@ -333,15 +352,16 @@ async function buildBatch() {
         h: Math.max(document.documentElement.scrollHeight, document.body ? document.body.scrollHeight : 0),
       }));
       const fullPath = path.join(dir, `p${pi}-page.png`);
-      await shoot(page, { path: fullPath, fullPage: true, scale: "css" });
+      // The user's own tab: what they see, at its size. A background tab nobody sees can be laid out full height.
+      await shoot(page, { path: fullPath, fullPage: temp, scale: "css" });
       const clusters = clusterItems(pageState, doc);
       const shots = [];
       for (const [ci, c] of clusters.entries()) {
         const p = path.join(dir, `p${pi}-crop${ci + 1}.png`);
-        await shoot(page, { path: p, fullPage: true, scale: "css", clip: c.clip });
+        await shootRect(page, c.clip, p);
         shots.push({ ...c, path: p });
       }
-      sections.push({ url, viewport, doc, fullPath, shots, pageState });
+      sections.push({ url, viewport, doc, fullPath, fullPage: temp, shots, pageState });
     } finally {
       await page.evaluate(() => window.__claudeAnnotate && window.__claudeAnnotate.capture(false)).catch(() => {});
       if (temp) await page.close().catch(() => {});
@@ -411,7 +431,7 @@ async function clearAll() {
 const INSTRUCTIONS = [
   "The 'annotate' channel carries visual feedback the user draws on a live localhost page.",
   "Events arrive as <channel source=\"...annotate\" batch=\"N\" notes=\"K\" pages=\"P\">: a list of pages, numbered notes (with the user's text, the element under the pin, its React component chain and source when known), marks (strokes, arrows, lines, boxes, circles), and PNG paths.",
-  "When one arrives: Read every PNG path listed (the crops first, the full-page overview for context). Then for each note in order call annotate_progress(note, \"working\"), change the code, and call annotate_progress(note, \"done\", <one short line>) or (note, \"skipped\", <why>). Marks without a note describe what they point at: act on them too. If the dev server hot-reloads you may call annotate_screenshot to check the result. Finish with annotate_done(summary): it shows the summary on the page and removes the temporary screenshots.",
+  "When one arrives: Read every PNG path listed (the crops first, the overview for context). Then for each note in order call annotate_progress(note, \"working\"), change the code, and call annotate_progress(note, \"done\", <one short line>) or (note, \"skipped\", <why>). Marks without a note describe what they point at: act on them too. If the dev server hot-reloads you may call annotate_screenshot to check the result. Finish with annotate_done(summary): it shows the summary on the page and removes the temporary screenshots.",
   "Say one short line in the terminal when you start on a batch and one when you finish. The user is watching the page, not the terminal.",
   "If the session was started without the channel flag, nothing is pushed: use annotate_pull after the user says they hit Send, or run the loop with annotate_wait in poll mode.",
 ].join(" ");
@@ -444,7 +464,7 @@ const TOOLS = [
   },
   {
     name: "annotate_screenshot",
-    description: "Take a screenshot of the annotation browser to verify a change. Returns the image inline and the file path. Optional url (rendered in a background tab, the user's tab stays where it is), full (full page), selector (clip to an element), chrome (keep the annotation toolbar visible, off by default).",
+    description: "Take a screenshot of the annotation browser to verify a change. Returns the image inline and the file path. Optional url (rendered in a background tab, the user's tab stays where it is), full (full page, rendered in a background tab so the user's tab is never resized), selector (clip to an element), chrome (keep the annotation toolbar visible, off by default).",
     inputSchema: { type: "object", properties: { url: { type: "string" }, full: { type: "boolean" }, selector: { type: "string" }, chrome: { type: "boolean" } } },
   },
   {
@@ -525,7 +545,9 @@ mcp.setRequestHandler(CallToolRequestSchema, async (req) => {
     }
     case "annotate_screenshot": {
       // A url renders in a tab behind the user's (or reuses one already on it): never navigate the tab they're annotating.
-      const { page, temp } = args.url ? await pageFor(assertLocal(String(args.url))) : { page: mainPage && !mainPage.isClosed() ? mainPage : null, temp: false };
+      let { page, temp } = args.url ? await pageFor(assertLocal(String(args.url))) : { page: mainPage && !mainPage.isClosed() ? mainPage : null, temp: false };
+      // full on the user's tab would resize it for the capture: render a copy behind it instead
+      if (page && args.full && !temp) ({ page, temp } = await pageFor(page.url(), true));
       if (!page) throw new Error("No page open. Pass a url.");
       await fsp.mkdir(SHOTS_DIR, { recursive: true });
       const file = path.join(SHOTS_DIR, `verify-${Date.now()}.png`);

@@ -44,7 +44,7 @@ Browser annotations · batch 1 · 1 page · 3 notes · 4 marks
 
 ## Page 1 of 1 — http://localhost:5180/
 viewport 1440×900 · document 1440×7980
-overview (full page, tall): /tmp/claude-annotate/5e1f2a9c/batch-1/p1-page.png
+overview (the visible window): /tmp/claude-annotate/5e1f2a9c/batch-1/p1-page.png
 
 ### Note 1 — "monthly should be the default"
 crop: /tmp/claude-annotate/5e1f2a9c/batch-1/p1-crop1.png  (region 0,4167 → 1110×536)
@@ -70,7 +70,7 @@ source: src/screens/site/content.tsx:45
 marks here: lime box around <a.ff-btn.ff-btn--ghost> "BECOME A SUPPORTER"
 ```
 
-Per note that is: your text, the element under the pin with its visible text and box, where it sits in the DOM, the React components it is rendered by (only the ones that appear in your own code, library internals are dropped), the file and line where that element is written, and the marks drawn near it with what each one points at. Nearby marks are clustered into one crop, so a note and the arrow next to it arrive in the same picture. The full-page overview is there for layout questions. On a page without React you still get the element, its text, the DOM path and the crops.
+Per note that is: your text, the element under the pin with its visible text and box, where it sits in the DOM, the React components it is rendered by (only the ones that appear in your own code, library internals are dropped), the file and line where that element is written, and the marks drawn near it with what each one points at. Nearby marks are clustered into one crop, so a note and the arrow next to it arrive in the same picture. The overview is there for layout questions: what you see in the window for the page you are on, the full page for the others, which render in a tab behind yours. Screenshots never resize your tab. On a page without React you still get the element, its text, the DOM path and the crops.
 
 `source` comes from React's own development metadata (`_debugSource` on React 18, the owner stack on React 19). Vite and Next.js dev builds have it. Production builds don't, and then only the component names and DOM path are reported.
 
@@ -139,7 +139,7 @@ Without the flag everything still works except the push:
 
 | Path | What | When it goes away |
 |---|---|---|
-| `$TMPDIR/claude-annotate/<session>/batch-N/*.png` | Crops and the full-page overview for one batch | When Claude calls done, on Clear, when the session ends. macOS purges what a crash leaves after three days |
+| `$TMPDIR/claude-annotate/<session>/batch-N/*.png` | Crops and the overviews for one batch | When Claude calls done, on Clear, when the session ends. macOS purges what a crash leaves after three days |
 | `~/.cache/claude-annotate/chrome-profile/` | The Chrome profile the annotation window uses (cookies, logins for your localhost apps) | Stays. Delete it to start fresh. A second concurrent session gets a throwaway profile that is removed on exit |
 | `~/.cache/claude-annotate/sessions/<pid>.json` | The bridge port and token, so the hook can find its session | When the session ends; stale ones are pruned at startup |
 | `localStorage` of the annotated site | Where you dragged the toolbar | Never, it's one key |
